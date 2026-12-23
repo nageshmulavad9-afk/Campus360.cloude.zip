@@ -14,23 +14,39 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Auto-detect and extract uploaded ZIP if present
+      - name: Auto-detect and extract uploaded ZIP (any depth)
         shell: bash
         run: |
+          echo "=== Repo contents ==="
+          find . -maxdepth 4 -not -path '*/.*'
+
           if [ ! -f "package.json" ]; then
-            ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
-            if [ -n "$ZIP_FILE" ]; then
-              echo "Extracting $ZIP_FILE..."
-              unzip -o "$ZIP_FILE" -d _extracted
-              if [ -f "_extracted/package.json" ]; then
-                cp -rf _extracted/. .
-              else
-                SUBDIR=$(find _extracted -maxdepth 2 -name "package.json" -exec dirname {} \; | head -n 1)
-                if [ -n "$SUBDIR" ]; then
+            EXISTING_PKG=$(find . -name "package.json" -not -path "*/node_modules/*" | head -n 1)
+            if [ -n "$EXISTING_PKG" ]; then
+              SUBDIR=$(dirname "$EXISTING_PKG")
+              echo "Found package.json inside $SUBDIR, copying to root..."
+              cp -rf "$SUBDIR"/. .
+            else
+              ZIP_FILE=$(find . -name "*.zip" | head -n 1)
+              if [ -n "$ZIP_FILE" ]; then
+                echo "Extracting $ZIP_FILE..."
+                rm -rf _extracted
+                unzip -o "$ZIP_FILE" -d _extracted
+                PKG_FILE=$(find _extracted -name "package.json" -not -path "*/node_modules/*" | head -n 1)
+                if [ -n "$PKG_FILE" ]; then
+                  SUBDIR=$(dirname "$PKG_FILE")
+                  echo "Found package.json inside $SUBDIR, copying to root..."
                   cp -rf "$SUBDIR"/. .
+                else
+                  echo "ERROR: No package.json found inside $ZIP_FILE!"
+                  find _extracted -maxdepth 4
+                  exit 1
                 fi
+                rm -rf _extracted
+              else
+                echo "ERROR: No .zip file or package.json found in repository!"
+                exit 1
               fi
-              rm -rf _extracted
             fi
           fi
           ls -la
