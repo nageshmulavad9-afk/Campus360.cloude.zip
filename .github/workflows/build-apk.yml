@@ -11,6 +11,11 @@ jobs:
         run: |
           if [ ! -f settings.gradle ]; then unzip -o ./*.zip -d . ; fi
           if [ ! -f settings.gradle ]; then cp -r */. . ; fi
+      - name: Add founder photo
+        run: |
+          f=$(ls | grep -iE '^founder\.(jpe?g|png)$' | head -1)
+          if [ -z "$f" ]; then echo "founder.jpg not found in the repository"; exit 1; fi
+          cp "$f" app/src/main/assets/www/founder.jpg
       - name: Install as a separate app
         run: |
           sed -i "s/applicationId 'in.nageshmulawad.campus360'/applicationId 'in.nageshmulawad.campus360.clay'/" app/build.gradle
