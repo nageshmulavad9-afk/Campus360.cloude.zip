@@ -8,61 +8,42 @@ on:
 jobs:
   build-android-apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Auto-detect and extract uploaded ZIP (any depth)
+      - name: Extract Campus360.cloude.zip
         shell: bash
         run: |
-          echo "=== Repo contents ==="
-          find . -maxdepth 4 -not -path '*/.*'
-
-          if [ ! -f "package.json" ]; then
-            EXISTING_PKG=$(find . -name "package.json" -not -path "*/node_modules/*" | head -n 1)
-            if [ -n "$EXISTING_PKG" ]; then
-              SUBDIR=$(dirname "$EXISTING_PKG")
-              echo "Found package.json inside $SUBDIR, copying to root..."
-              cp -rf "$SUBDIR"/. .
-            else
-              ZIP_FILE=$(find . -name "*.zip" | head -n 1)
-              if [ -n "$ZIP_FILE" ]; then
-                echo "Extracting $ZIP_FILE..."
-                rm -rf _extracted
-                unzip -o "$ZIP_FILE" -d _extracted
-                PKG_FILE=$(find _extracted -name "package.json" -not -path "*/node_modules/*" | head -n 1)
-                if [ -n "$PKG_FILE" ]; then
-                  SUBDIR=$(dirname "$PKG_FILE")
-                  echo "Found package.json inside $SUBDIR, copying to root..."
-                  cp -rf "$SUBDIR"/. .
-                else
-                  echo "ERROR: No package.json found inside $ZIP_FILE!"
-                  find _extracted -maxdepth 4
-                  exit 1
-                fi
-                rm -rf _extracted
-              else
-                echo "ERROR: No .zip file or package.json found in repository!"
-                exit 1
-              fi
-            fi
+          if [ ! -f "build.gradle" ] && [ ! -f "settings.gradle" ]; then
+            ZIP_FILE=$(find . -name "*.zip" | head -n 1)
+            echo "Extracting $ZIP_FILE..."
+            unzip -o "$ZIP_FILE" -d .
           fi
           ls -la
 
-      - name: Ensure src/vite-env.d.ts exists
+      - name: Set separate Package ID & App Name (side-by-side install)
         shell: bash
         run: |
-          mkdir -p src
-          if [ ! -f "src/vite-env.d.ts" ]; then
-            echo '/// <reference types="vite/client" />' > src/vite-env.d.ts
+          # Update applicationId in app/build.gradle
+          if [ -f "app/build.gradle" ]; then
+            sed -i 's/applicationId[[:space:]]*"[^"]*"/applicationId "in.nageshmulawad.campus360.claude"/g' app/build.gradle
+            sed -i "s/applicationId[[:space:]]*'[^']*'/applicationId 'in.nageshmulawad.campus360.claude'/g" app/build.gradle
+            echo "Updated app/build.gradle:"
+            grep -n "applicationId" app/build.gradle || true
           fi
 
-      - name: Setup Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
+          # Update app_name in strings.xml if present
+          if [ -f "app/src/main/res/values/strings.xml" ]; then
+            sed -i 's|<string name="app_name">[^<]*</string>|<string name="app_name">Campus360 Claude</string>|g' app/src/main/res/values/strings.xml
+          fi
+
+          # Also update hardcoded android:label in AndroidManifest.xml if present
+          if [ -f "app/src/main/AndroidManifest.xml" ]; then
+            sed -i 's/android:label="Campus360"/android:label="Campus360 Claude"/g' app/src/main/AndroidManifest.xml
+          fi
 
       - name: Setup Java 17 (Temurin)
         uses: actions/setup-java@v4
@@ -76,7 +57,7 @@ jobs:
           SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           echo "ANDROID_HOME=$SDK_DIR" >> $GITHUB_ENV
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> $GITHUB_ENV
-          echo "$SDK_DIR/platform-tools" >> $GITHUB_PATH
+          echo "sdk.dir=$SDK_DIR" > local.properties
           if [ -d "$SDK_DIR/cmdline-tools/latest/bin" ]; then
             SDKM="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
           else
@@ -86,45 +67,26 @@ jobs:
             yes | "$SDKM" --licenses >/dev/null 2>&1 || true
           fi
 
-      - name: Install dependencies & build web bundle
-        shell: bash
-        run: |
-          npm install --no-audit --no-fund
-          npx vite build
-
-      - name: Set separate Package ID & add Capacitor Android
-        shell: bash
-        run: |
-          node -e "
-            const fs = require('fs');
-            if (fs.existsSync('capacitor.config.ts')) {
-              let c = fs.readFileSync('capacitor.config.ts', 'utf8');
-              c = c.replace(/appId:\s*['\"][^'\"]+['\"]/, \"appId: 'in.nageshmulawad.campus360.claude'\");
-              c = c.replace(/appName:\s*['\"][^'\"]+['\"]/, \"appName: 'Campus360 Claude'\");
-              fs.writeFileSync('capacitor.config.ts', c);
-            } else if (fs.existsSync('capacitor.config.json')) {
-              const c = JSON.parse(fs.readFileSync('capacitor.config.json', 'utf8'));
-              c.appId = 'in.nageshmulawad.campus360.claude';
-              c.appName = 'Campus360 Claude';
-              fs.writeFileSync('capacitor.config.json', JSON.stringify(c, null, 2));
-            }
-          "
-          rm -rf android
-          npx cap add android
-          npx cap sync android
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
 
       - name: Build Debug APK
         shell: bash
-        working-directory: android
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
 
       - name: Upload Campus360 Claude Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: campus360-claude-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
           
