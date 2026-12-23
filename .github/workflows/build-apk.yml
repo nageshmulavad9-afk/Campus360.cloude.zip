@@ -1,22 +1,114 @@
-name: Build APK
+name: Build Campus360 Claude Debug APK
+
 on:
-  push:
   workflow_dispatch:
+  push:
+    branches: [main, master]
+
 jobs:
-  apk:
+  build-android-apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Unzip project if the zip was uploaded as is
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Auto-detect and extract uploaded ZIP if present
+        shell: bash
         run: |
-          if [ ! -f settings.gradle ]; then unzip -o ./*.zip -d . ; fi
-          if [ ! -f settings.gradle ]; then cp -r */. . ; fi
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
-      - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: '8.9' }
-      - run: gradle --no-daemon :app:assembleDebug
-      - uses: actions/upload-artifact@v4
+          if [ ! -f "package.json" ]; then
+            ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+            if [ -n "$ZIP_FILE" ]; then
+              echo "Extracting $ZIP_FILE..."
+              unzip -o "$ZIP_FILE" -d _extracted
+              if [ -f "_extracted/package.json" ]; then
+                cp -rf _extracted/. .
+              else
+                SUBDIR=$(find _extracted -maxdepth 2 -name "package.json" -exec dirname {} \; | head -n 1)
+                if [ -n "$SUBDIR" ]; then
+                  cp -rf "$SUBDIR"/. .
+                fi
+              fi
+              rm -rf _extracted
+            fi
+          fi
+          ls -la
+
+      - name: Ensure src/vite-env.d.ts exists
+        shell: bash
+        run: |
+          mkdir -p src
+          if [ ! -f "src/vite-env.d.ts" ]; then
+            echo '/// <reference types="vite/client" />' > src/vite-env.d.ts
+          fi
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
         with:
-          name: Campus360-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          node-version: '20'
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Configure Preinstalled Android SDK
+        shell: bash
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_DIR" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> $GITHUB_ENV
+          echo "$SDK_DIR/platform-tools" >> $GITHUB_PATH
+          if [ -d "$SDK_DIR/cmdline-tools/latest/bin" ]; then
+            SDKM="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKM=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager | head -n 1)
+          fi
+          if [ -n "$SDKM" ]; then
+            yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Install dependencies & build web bundle
+        shell: bash
+        run: |
+          npm install --no-audit --no-fund
+          npx vite build
+
+      - name: Set separate Package ID & add Capacitor Android
+        shell: bash
+        run: |
+          node -e "
+            const fs = require('fs');
+            if (fs.existsSync('capacitor.config.ts')) {
+              let c = fs.readFileSync('capacitor.config.ts', 'utf8');
+              c = c.replace(/appId:\s*['\"][^'\"]+['\"]/, \"appId: 'in.nageshmulawad.campus360.claude'\");
+              c = c.replace(/appName:\s*['\"][^'\"]+['\"]/, \"appName: 'Campus360 Claude'\");
+              fs.writeFileSync('capacitor.config.ts', c);
+            } else if (fs.existsSync('capacitor.config.json')) {
+              const c = JSON.parse(fs.readFileSync('capacitor.config.json', 'utf8'));
+              c.appId = 'in.nageshmulawad.campus360.claude';
+              c.appName = 'Campus360 Claude';
+              fs.writeFileSync('capacitor.config.json', JSON.stringify(c, null, 2));
+            }
+          "
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+
+      - name: Build Debug APK
+        shell: bash
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload Campus360 Claude Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: campus360-claude-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+          
